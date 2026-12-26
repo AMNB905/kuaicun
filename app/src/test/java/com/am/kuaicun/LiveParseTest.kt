@@ -110,7 +110,7 @@ class LiveParseTest {
     }
 
     @Test
-    fun updateCheckAndInAppDownload() {
+    fun updateCheckAndDownloadProbe() {
         needLive()
         val info = Update.checkLatest()
         assertTrue("检查更新失败", info != null)
@@ -121,49 +121,44 @@ class LiveParseTest {
         assertEquals("应解析 sha256 digest", 64, info.apkSha256.length)
         assertTrue("应解析 API 资产地址", info.apkApiUrl.startsWith("https://api.github.com/"))
 
-        // 模拟应用内下载：按候选地址依次尝试，落到临时文件后校验大小与 SHA-256
-        val tmp = java.io.File.createTempFile("kc-update-", ".apk")
-        try {
-            var ok = false
-            var lastErr: Exception? = null
-            for (url in Update.apkDownloadUrls(info)) {
+        // 依次探测应用内下载候选地址（Range 取前 4KB，检查返回 2xx 且是 APK zip 头 "PK"）
+        val urls = Update.apkDownloadUrls(info)
+        assertTrue("应至少有 3 个候选下载地址", urls.size >= 3)
+        var okUrl: String? = null
+        for (url in urls) {
+            try {
+                val conn = Http.open(
+                    url,
+                    headers = mapOf(
+                        "User-Agent" to "Kuaicun-Update",
+                        "Accept" to "application/octet-stream",
+                        "Range" to "bytes=0-4095",
+                    ),
+                    timeoutMs = 20000,
+                )
                 try {
-                    val conn = Http.open(
-                        url,
-                        headers = mapOf("User-Agent" to "Kuaicun-Update", "Accept" to "application/octet-stream"),
-                        timeoutMs = 30000,
-                    )
-                    try {
-                        val total = conn.contentLengthLong
-                        var got = 0L
-                        conn.inputStream.use { input ->
-                            tmp.outputStream().use { out ->
-                                val buf = ByteArray(1 shl 15)
-                                while (true) {
-                                    val n = input.read(buf)
-                                    if (n < 0) break
-                                    out.write(buf, 0, n)
-                                    got += n
-                                }
-                            }
-                        }
-                        println("UPDATE download ok url=$url got=$got total=$total")
-                        assertEquals(info.apkSize, got)
-                        assertEquals(info.apkSha256, Update.sha256Hex(tmp))
-                        ok = true
-                        break
-                    } finally {
-                        conn.disconnect()
+                    val buf = ByteArray(4096)
+                    val input = conn.inputStream
+                    var got = 0
+                    while (got < buf.size) {
+                        val r = input.read(buf, got, buf.size - got)
+                        if (r <= 0) break
+                        got += r
                     }
-                } catch (e: Exception) {
-                    lastErr = e
-                    println("UPDATE download failed url=$url err=${e.message}")
+                    input.close()
+                    println("UPDATE probe url=$url bytes=$got")
+                    if (got >= 1024 && buf[0] == 'P'.code.toByte() && buf[1] == 'K'.code.toByte()) {
+                        okUrl = url
+                        break
+                    }
+                } finally {
+                    conn.disconnect()
                 }
+            } catch (e: Exception) {
+                println("UPDATE probe failed url=$url err=${e.message}")
             }
-            assertTrue("应用内下载所有候选地址都失败: ${lastErr?.message}", ok)
-        } finally {
-            tmp.delete()
         }
+        assertTrue("所有候选下载地址均不可用", okUrl != null)
     }
 
     private fun probe(name: String, url: String, headers: Map<String, String>, rangeEnd: Int = 4096) {

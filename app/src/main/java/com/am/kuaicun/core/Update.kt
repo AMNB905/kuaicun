@@ -53,14 +53,20 @@ object Update {
 
     /**
      * 按优先级返回可尝试的安装包下载地址：
-     * 1) api.github.com 的 release asset 地址（返回 302 到 release-assets.githubusercontent.com，国内网络通常比 github.com 网页域名更易连通）；
-     * 2) browser_download_url（github.com 直链，作为兜底）。
+     * 1) api.github.com 的 release asset 地址（返回 302 到 release-assets.githubusercontent.com）；
+     * 2) browser_download_url（github.com 直链）；
+     * 3) ghproxy.net 加速镜像（国内网络 GitHub 下载受限时兜底）。
+     * 每个地址下载后都会用 Release API 返回的 size 与 SHA-256 digest 校验，镜像无法篡改安装包。
      */
     fun apkDownloadUrls(info: UpdateInfo): List<String> {
         if (!info.hasApk) return emptyList()
-        val out = ArrayList<String>(2)
+        val out = ArrayList<String>(3)
         if (info.apkApiUrl.isNotBlank()) out.add(info.apkApiUrl)
         if (info.apkUrl.isNotBlank() && info.apkUrl !in out) out.add(info.apkUrl)
+        if (info.apkUrl.isNotBlank()) {
+            val mirror = "https://ghproxy.net/" + info.apkUrl
+            if (mirror !in out) out.add(mirror)
+        }
         return out
     }
 

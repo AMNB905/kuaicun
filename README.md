@@ -35,7 +35,7 @@
 ## 与脚本的差异
 
 - 下载落盘改为系统媒体库：图片/封面 → `Pictures/快存`，视频/动图 → `Movies/快存`，音频 → `Music/快存`，字幕/弹幕 → `Download/快存`（Android 10+ 走 MediaStore 无需权限；9 及以下写公共目录并申请存储权限）。
-- 1.4.0 起支持应用内下载并安装更新：APK 存到应用缓存目录 `cache/updates/`（不占相册/下载目录），通过 `androidx.core.content.FileProvider`（authority `com.am.kuaicun.fileprovider`）授权给系统安装器，需声明 `REQUEST_INSTALL_PACKAGES` 权限；安装包优先走 `api.github.com` 的 Release 资产地址（会 302 到 `release-assets.githubusercontent.com`，国内网络通常比 `github.com` 网页直链易连通），失败自动换 `browser_download_url` 兜底。
+- 1.4.0 起支持应用内下载并安装更新：APK 存到应用缓存目录 `cache/updates/`（不占相册/下载目录），通过 `androidx.core.content.FileProvider`（authority `com.am.kuaicun.fileprovider`）授权给系统安装器，需声明 `REQUEST_INSTALL_PACKAGES` 权限；安装包优先走 `api.github.com` 的 Release 资产地址（302 到 `release-assets.githubusercontent.com`），失败自动换 `github.com` 直链与 `ghproxy.net` 加速镜像兜底；所有线路下载后都用 Release 的 `size` 与 `digest`（SHA-256）校验，镜像无法篡改安装包。
 - 1.3.0 起支持 B 站登录 Cookie（右上角 ⚙，可只填 SESSDATA 值或整段 Cookie）：未登录按匿名权限拿画质（投稿合并流可到 720P，番剧仅 DASH 480P 等）；登录后按账号权限拿 1080P+/4K/8K/HDR/杜比与字幕。B 站 Cookie 不填也能正常解析。
 - 未登录/仅 DASH 分离流时：视频项带 `audioUrl`，保存时在手机端用 MediaExtractor + MediaMuxer 自动合成带声音的 MP4（无需 ffmpeg）；若个别机型合成失败则降级为视频轨（`Movies/快存`）与音轨（`Music/快存`）分开保存。DASH 视频预览为无声画面，界面会提示。
 - B 站字幕与弹幕随解析自动全部抓取：字幕转 SRT（可点开看文本预览），弹幕保存完整 XML；两者都在 `Download/快存`。
@@ -50,7 +50,7 @@
 
 - 源码：`C:\快存\Android\source\Kuaicun`（复用 Nova 同款工具链：`C:\toolchain` / `C:\Android\Sdk` / JDK17 / Gradle 8.13 / AGP 8.10.1 / Kotlin 2.2.21 / Compose BOM 2025.04.00）
 - 中文路径：AGP/单测在 Windows 上不接受非 ASCII 工程路径，`build_release.ps1` 会自动建 ASCII 目录联接 `C:\build\Kuaicun → 源码目录` 再交给 Gradle（真实文件仍全部在 `C:\快存`），`gradle.properties` 同时带 `android.overridePathCheck=true` 与 `kotlin.incremental=false`（该路径下增量编译曾出现跨文件 Unresolved 的脏缓存问题）。
-- 单测：`gradle -p C:\build\Kuaicun :app:testDebugUnitTest`（离线 13 例：平台识别、抖音图文/动图/SSR、B 站链接分类与 av→BV、DASH/合并流选流、字幕转 SRT、弹幕构造、更新解析/资产候选地址/SHA-256 校验）；加 `-Plive=1` 跑真实网络 9 例（抖音图文/动图 SSR/短链、B 站 BV+短链、番剧 ep323085、弹幕抓取、直链下载探测、最新 Release 检查与应用内下载校验）。
+- 单测：`gradle -p C:\build\Kuaicun :app:testDebugUnitTest`（离线 13 例：平台识别、抖音图文/动图/SSR、B 站链接分类与 av→BV、DASH/合并流选流、字幕转 SRT、弹幕构造、更新解析/资产候选地址/SHA-256 校验）；加 `-Plive=1` 跑真实网络 9 例（抖音图文/动图 SSR/短链、B 站 BV+短链、番剧 ep323085、弹幕抓取、直链下载探测、最新 Release 检查与安装包下载线路探测）。
 - 出包：`powershell -NoProfile -File C:\快存\Android\source\Kuaicun\build_release.ps1`
   - 签名成品 → `C:\快存\Android\release\Kuaicun-<version>.apk`（与 Nova 同一把证书签名，SHA-256 `33a8be…df9c`）
   - 中间产物 → `C:\快存\Android\intermediate\`：`aligned\`（zipalign 后未签名）、`unsigned\`（Gradle 原始产物）、`test-reports\`（单测 HTML/XML 报告）；Gradle 自身中间文件在 `app\build\`

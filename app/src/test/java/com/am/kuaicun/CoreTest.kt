@@ -250,11 +250,12 @@ class CoreTest {
         assertEquals(1455017L, info.apkSize)
         assertEquals("abcdef", info.apkSha256)
         assertEquals("https://api.github.com/repos/AMNB905/kuaicun/releases/assets/123", info.apkApiUrl)
-        // 应用内下载优先走 API 资产地址，github.com 直链兜底
+        // 应用内下载优先走 API 资产地址，github.com 直链和 ghproxy.net 镜像兜底
         val urls = Update.apkDownloadUrls(info)
-        assertEquals(2, urls.size)
+        assertEquals(3, urls.size)
         assertEquals("https://api.github.com/repos/AMNB905/kuaicun/releases/assets/123", urls[0])
         assertEquals(info.apkUrl, urls[1])
+        assertEquals("https://ghproxy.net/" + info.apkUrl, urls[2])
         assertEquals("Kuaicun-1.4.0.apk", Update.apkFileName("v1.4.0"))
         // 没有 apk 资源时回退到 release 页面
         val info2 = Update.parseRelease("""{"tag_name":"1.3.0","body":"","html_url":"https://github.com/AMNB905/kuaicun/releases/tag/1.3.0","assets":[]}""")
