@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Comment
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -49,6 +50,8 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -121,6 +124,7 @@ fun HomeScreen(vm: MainViewModel) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var preview by remember { mutableStateOf<MediaItem?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
     val onPreview: (MediaItem) -> Unit = { preview = it }
 
     val permLauncher = rememberLauncherForActivityResult(
@@ -149,6 +153,9 @@ fun HomeScreen(vm: MainViewModel) {
             CenterAlignedTopAppBar(
                 title = { Text("快存", fontWeight = FontWeight.Bold, fontSize = 20.sp) },
                 actions = {
+                    IconButton(onClick = { showSettings = true }) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "设置", tint = Color.White)
+                    }
                     IconButton(
                         onClick = { if (!state.parsing && !state.downloading) vm.checkUpdate(silent = false) },
                         enabled = !state.checkingUpdate,
@@ -200,11 +207,88 @@ fun HomeScreen(vm: MainViewModel) {
             MediaKind.VIDEO -> VideoPreviewDialog(post, pv) { preview = null }
             MediaKind.LIVE -> VideoPreviewDialog(post, pv) { preview = null }
             MediaKind.MUSIC -> AudioPreviewDialog(post, pv) { preview = null }
+            MediaKind.SUBTITLE, MediaKind.DANMAKU -> TextPreviewDialog(pv) { preview = null }
         }
     }
 
     // 发现新版本：GitHub Release 更新弹窗
     state.update?.let { info -> UpdateDialog(info, vm) }
+
+    // 设置：哔哩哔哩登录 Cookie
+    if (showSettings) {
+        BiliCookieDialog(
+            current = state.biliCookie,
+            onSave = { v ->
+                vm.setBiliCookie(v)
+                showSettings = false
+                vm.showMessage(if (v.isBlank()) "已清除哔哩哔哩 Cookie" else "已保存哔哩哔哩 Cookie")
+            },
+            onDismiss = { showSettings = false },
+        )
+    }
+}
+
+@Composable
+private fun BiliCookieDialog(current: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("哔哩哔哩 Cookie（可选）") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "粘贴浏览器登录 bilibili.com 后的整段 Cookie（含 SESSDATA；只填 SESSDATA 的值也可以）。登录后可解锁 1080P+/4K、字幕，番剧和大会员内容按账号权限解析；不填默认最高 720P。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+                    placeholder = { Text("SESSDATA=...") },
+                    label = { Text("Cookie") },
+                    maxLines = 6,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Text(
+                    "留空保存即清除；Cookie 只保存在本机。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = { Button(onClick = { onSave(text.trim()) }) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun TextPreviewDialog(m: MediaItem, onDismiss: () -> Unit) {
+    val shown = remember(m.key) {
+        val raw = m.inlineText
+        if (raw.length > 12000) {
+            raw.take(12000) + "\n…（仅预览前 12000 个字符，保存后为完整文件）"
+        } else {
+            raw
+        }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 4.dp) {
+            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        mediaTitle(m, 1), style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "关闭") }
+                }
+                Text(
+                    shown.ifBlank { "（内容为空）" },
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -373,7 +457,7 @@ private fun ResultCard(post: Post, onPreview: (MediaItem) -> Unit) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Tag(post.platform.label)
-                        Tag(if (post.type == "images") "图文" else "视频")
+                        Tag(typeLabel(post.type))
                         Tag(post.sourceLabel)
                     }
                 }
@@ -427,12 +511,15 @@ private fun MediaListCard(
                         MediaThumb(post, m, Modifier.size(56.dp)) { onPreview(m) }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(mediaTitle(m, imageCount), style = MaterialTheme.typography.bodyMedium)
+                            val titleText = mediaTitle(m, imageCount)
+                            Text(titleText, style = MaterialTheme.typography.bodyMedium)
                             val parts = mutableListOf<String>()
-                            if (m.label.isNotBlank()) parts.add(m.label)
+                            if (m.label.isNotBlank() && m.label != titleText) parts.add(m.label)
                             if (m.kind == MediaKind.LIVE) {
                                 if (m.durationMs > 0) parts.add(String.format(Locale.US, "%.1fs", m.durationMs / 1000.0))
                                 if (m.width > 0 && m.height > 0) parts.add("${m.width}×${m.height}")
+                            } else if (m.kind == MediaKind.VIDEO && m.width > 0 && m.height > 0) {
+                                parts.add("${m.width}×${m.height}")
                             }
                             if (m.sizeBytes > 0) parts.add(String.format(Locale.US, "%.1f MB", m.sizeBytes / 1048576.0))
                             if (p != null) {
@@ -453,7 +540,7 @@ private fun MediaListCard(
                         }
                         IconButton(onClick = {
                             clipboard.setText(AnnotatedString(m.url))
-                            vm.showMessage("已复制无水印直链")
+                            vm.showMessage("已复制直链")
                         }) {
                             Icon(Icons.Rounded.Link, contentDescription = "复制直链", Modifier.size(18.dp))
                         }
@@ -489,6 +576,7 @@ private fun MediaThumb(post: Post, m: MediaItem, modifier: Modifier, onClick: ()
         MediaKind.VIDEO -> post.medias.firstOrNull { it.kind == MediaKind.COVER }?.url
             ?: post.medias.firstOrNull { it.kind == MediaKind.IMAGE }?.url
         MediaKind.MUSIC -> null
+        MediaKind.SUBTITLE, MediaKind.DANMAKU -> null
     }
     Box(
         modifier = modifier
@@ -605,6 +693,20 @@ private fun VideoPreviewDialog(post: Post, m: MediaItem, onDismiss: () -> Unit) 
                     }
                 },
             )
+            if (m.audioUrl.isNotEmpty()) {
+                Text(
+                    "预览为无声视频轨，保存时会自动合成音轨",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 72.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x99000000))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
             IconButton(
                 onClick = onDismiss,
                 modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp),
@@ -663,7 +765,10 @@ private fun AudioPreviewDialog(post: Post, m: MediaItem, onDismiss: () -> Unit) 
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 }
-                Text("原声 BGM 试听", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (post.platform == Platform.DOUYIN) "原声 BGM 试听" else m.label.ifBlank { "音频试听" },
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                )
                 Text(
                     when {
                         failed -> "加载失败，直链可能已过期"
@@ -766,7 +871,7 @@ private fun DownloadCard(post: Post, state: UiState, vm: MainViewModel, onDownlo
                 )
             }
             Text(
-                "默认全选全部已解析素材；保存到媒体库的「快存」文件夹：图片和封面在 Pictures/快存，视频和动图在 Movies/快存，原声在 Music/快存",
+                "默认全选全部已解析素材；保存到媒体库的「快存」文件夹：图片和封面在 Pictures/快存，视频和动图在 Movies/快存，音频在 Music/快存，字幕和弹幕在 Download/快存",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -783,8 +888,9 @@ private fun TipCard() {
                 Text("使用提示", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(
-                "· 解析时自动把全部素材都抓出来：抖音图文贴/动图贴会自动用应用内浏览器补全动图、切片视频、原声和封面，不用手动点\n" +
-                    "· 点缩略图即可预览：图片/封面可捏合放大，视频和动图直接播放，原声可试听\n" +
+                "· 解析时自动抓取全部素材：抖音图文贴/动图贴自动补全动图、切片视频、原声和封面；哔哩哔哩自动抓取视频/番剧/课程、封面、字幕（SRT）和弹幕（XML）\n" +
+                    "· 哔哩哔哩高清视频支持 DASH 高画质：保存到手机时自动把视频轨和音轨合成带声音的 MP4；右上角 ⚙ 可填登录 Cookie，解锁 1080P+/4K 与字幕\n" +
+                    "· 点缩略图即可预览：图片/封面可捏合放大，视频/动图直接播放，音频可试听，字幕/弹幕可看文本预览\n" +
                     "· 解析结果默认全选，点「保存所选」一键全部保存；点右侧链条按钮复制直链\n" +
                     "· 右上角 ↻ 可检查 GitHub 更新，也支持在抖音 / 哔哩哔哩里「分享」→「快存」自动解析",
                 style = MaterialTheme.typography.bodySmall,
@@ -801,14 +907,26 @@ private fun kindIcon(kind: MediaKind): ImageVector = when (kind) {
     MediaKind.VIDEO -> Icons.Rounded.Movie
     MediaKind.MUSIC -> Icons.Rounded.MusicNote
     MediaKind.COVER -> Icons.Rounded.Photo
+    MediaKind.SUBTITLE -> Icons.Rounded.Subtitles
+    MediaKind.DANMAKU -> Icons.Rounded.Comment
+}
+
+private fun typeLabel(type: String): String = when (type) {
+    "images" -> "图文"
+    "bangumi" -> "番剧"
+    "cheese" -> "课程"
+    "audio" -> "音频"
+    else -> "视频"
 }
 
 private fun mediaTitle(m: MediaItem, imageCount: Int): String = when (m.kind) {
     MediaKind.IMAGE -> if (imageCount > 1) "图片 ${m.index}" else "图片"
     MediaKind.LIVE -> "动图 ${m.index}"
     MediaKind.VIDEO -> m.label.ifBlank { "视频" }
-    MediaKind.MUSIC -> "原声 BGM（MP3）"
+    MediaKind.MUSIC -> m.label.ifBlank { "原声 BGM（MP3）" }
     MediaKind.COVER -> "封面"
+    MediaKind.SUBTITLE -> m.label.ifBlank { "字幕" }
+    MediaKind.DANMAKU -> m.label.ifBlank { "弹幕" }
 }
 
 private fun statLabel(k: String): String = when (k) {

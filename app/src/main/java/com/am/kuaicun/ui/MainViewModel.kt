@@ -2,6 +2,7 @@ package com.am.kuaicun.ui
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.am.kuaicun.core.Douyin
@@ -52,6 +53,7 @@ data class UiState(
     val message: String? = null,
     val checkingUpdate: Boolean = false,
     val update: UpdateInfo? = null,
+    val biliCookie: String = "",
 ) {
     val selectedItems: List<MediaItem>
         get() = post?.medias?.filter { it.key in selected } ?: emptyList()
@@ -61,10 +63,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
     private val renderer = WebRenderer()
+    private val prefs = app.getSharedPreferences("kuaicun", Context.MODE_PRIVATE)
 
     init {
+        val savedCookie = prefs.getString("bili_cookie", "") ?: ""
+        _state.update { it.copy(biliCookie = savedCookie) }
         // 启动时静默检查一次 GitHub Release（有新版才弹窗）
         checkUpdate(silent = true)
+    }
+
+    fun setBiliCookie(v: String) {
+        val clean = v.trim()
+        prefs.edit().putString("bili_cookie", clean).apply()
+        _state.update { it.copy(biliCookie = clean) }
     }
 
     fun attachActivity(activity: Activity?) = renderer.attach(activity)
@@ -138,6 +149,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 var post = withContext(Dispatchers.IO) {
                     Kuaicun.parse(
                         raw = raw,
+                        sessdata = cur.biliCookie,
                         render = { url -> renderDom(url) },
                         log = { msg -> _state.update { it.copy(status = msg) } },
                     )
@@ -223,6 +235,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val tag = when {
             m.kind == MediaKind.LIVE -> String.format(Locale.US, "image_%02d_live", m.index)
             m.kind == MediaKind.IMAGE && imageCount > 1 -> String.format(Locale.US, "image_%02d", m.index)
+            (m.kind == MediaKind.SUBTITLE || m.kind == MediaKind.DANMAKU) && m.index > 1 ->
+                String.format(Locale.US, "%s_%02d", m.kind.tagName, m.index)
             else -> m.kind.tagName
         }
         return "${title}_${post.id}_$tag"
@@ -251,11 +265,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             for (m in items) {
                 _state.update { it.copy(downloadingKey = m.key) }
                 try {
-                    val url = if (m.kind == MediaKind.IMAGE) pickImageUrl(m, cur.jpegImages) else m.url
+                    val saveItem = if (m.kind == MediaKind.IMAGE) m.copy(url = pickImageUrl(m, cur.jpegImages)) else m
                     val baseName = fileName(post, m, imageCount)
                     var lastTick = 0L
                     withContext(Dispatchers.IO) {
-                        Saver.save(ctx, post, url, baseName, m.kind) { got, total ->
+                        Saver.saveItem(ctx, post, saveItem, baseName) { got, total ->
                             val now = System.currentTimeMillis()
                             val f = if (total > 0) (got.toFloat() / total).coerceIn(0f, 1f) else -1f
                             if (now - lastTick > 100 || (total > 0 && got >= total)) {
@@ -276,7 +290,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.update {
                 it.copy(
                     downloading = false, downloadingKey = "",
-                    message = if (failed == 0) "已保存 $ok 项到相册「快存」"
+                    message = if (failed == 0) "已保存 $ok 项到「快存」目录"
                     else "成功 $ok 项，失败 $failed 项（直链可能已过期，重新解析再试）",
                 )
             }

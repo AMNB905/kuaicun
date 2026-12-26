@@ -58,13 +58,46 @@ class LiveParseTest {
     @Test
     fun biliSampleByBvid() {
         needLive()
-        val p = Kuaicun.parse("BV1ziSWz6EbG")
+        val p = Kuaicun.parse("BV1ziSWz6EbG", log = { println("BILILOG $it") })
         println("BILI id=${p.id} title=${p.title} up=${p.author} time=${p.createTime} source=${p.source} stats=${p.stats}")
         p.medias.forEach { println("  ${it.kind} #${it.index} [${it.label}] size=${it.sizeBytes} ${it.url.take(100)}") }
         assertEquals(Platform.BILIBILI, p.platform)
         assertTrue(p.title.contains("女皇捡到了一只"))
         assertTrue(p.medias.any { it.kind == MediaKind.VIDEO && it.url.startsWith("https://") })
         assertTrue(p.medias.any { it.kind == MediaKind.COVER })
+        // 弹幕 XML 自动抓取（未登录没有字幕，登录 Cookie 后会有字幕）
+        val dan = p.medias.firstOrNull { it.kind == MediaKind.DANMAKU }
+        assertTrue("应抓到弹幕", dan != null && dan.inlineText.contains("<d p="))
+        println("BILI media summary: " + p.medias.joinToString { "${it.kind.tagName}[${it.label}]" })
+    }
+
+    @Test
+    fun biliBangumiAndLiveParse() {
+        needLive()
+        val p = Kuaicun.parse("https://www.bilibili.com/bangumi/play/ep323085", log = { println("BILILOG $it") })
+        println("BILI(bangumi) id=${p.id} type=${p.type} title=${p.title} up=${p.author} source=${p.source} stats=${p.stats}")
+        p.medias.forEach { println("  ${it.kind} #${it.index} [${it.label}] audio=${it.audioUrl.take(60)} size=${it.sizeBytes} ${it.url.take(90)}") }
+        assertEquals(Platform.BILIBILI, p.platform)
+        assertEquals("bangumi", p.type)
+        assertTrue(p.title.contains("名侦探柯南"))
+        val v = p.medias.first { it.kind == MediaKind.VIDEO }
+        // 未登录番剧只有 DASH 分离流：视频项应带音轨用于自动合成
+        assertTrue("番剧 DASH 视频应带音轨", v.audioUrl.startsWith("https://"))
+        assertTrue(p.medias.any { it.kind == MediaKind.COVER })
+        assertTrue(p.medias.any { it.kind == MediaKind.DANMAKU && it.inlineText.contains("<d p=") })
+    }
+
+    @Test
+    fun biliAudioLinkParse() {
+        needLive()
+        // 用普通投稿里提取出的音轨 URL 验证 DASH 音轨可下载（不带登录也能拿到）
+        val p = Kuaicun.parse("BV1ziSWz6EbG")
+        val audio = p.medias.firstOrNull { it.kind == MediaKind.MUSIC }
+        if (audio != null) {
+            probe("bili-hires-audio", audio.url, Saver.headersFor(Platform.BILIBILI))
+        } else {
+            println("BILI audio: 未登录未返回 Hi-Res 独立音轨（已走合并 MP4 或 192K 合成音轨）")
+        }
     }
 
     @Test

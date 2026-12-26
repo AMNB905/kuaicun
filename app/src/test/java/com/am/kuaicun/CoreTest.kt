@@ -131,6 +131,101 @@ class CoreTest {
     }
 
     @Test
+    fun biliClassifyLinksAndAid() {
+        assertEquals("BV17x411w7KC", Bili.aidToBvid(170001))
+        val v = Bili.resolveTarget("https://m.bilibili.com/video/av170001?p=2")
+        assertEquals(Bili.LinkKind.VIDEO, v.kind)
+        assertEquals("av170001", v.id)
+        assertEquals(2, v.page)
+        val b = Bili.resolveTarget("哔哩哔哩 https://www.bilibili.com/bangumi/play/ep323085")
+        assertEquals(Bili.LinkKind.BANGUMI, b.kind)
+        assertEquals("ep323085", b.id)
+        val ss = Bili.resolveTarget("https://www.bilibili.com/bangumi/play/ss33415")
+        assertEquals("ss33415", ss.id)
+        val c = Bili.resolveTarget("https://www.bilibili.com/cheese/play/ss12345")
+        assertEquals(Bili.LinkKind.CHEESE, c.kind)
+        assertEquals("ss12345", c.id)
+        val a = Bili.resolveTarget("https://www.bilibili.com/audio/au12345")
+        assertEquals(Bili.LinkKind.AUDIO, a.kind)
+        assertEquals("au12345", a.id)
+        assertEquals("SESSDATA=abc", Bili.normalizeCookie("abc"))
+        assertEquals("SESSDATA=x; bili_jct=y", Bili.normalizeCookie("SESSDATA=x; bili_jct=y"))
+        assertEquals("", Bili.normalizeCookie("  "))
+    }
+
+    @Test
+    fun biliChooseMediasDashAndMp4() {
+        val data = JSONObject(
+            """{"quality":80,"dash":{
+                "video":[
+                  {"id":80,"codecid":7,"codecs":"avc1.640032","width":1920,"height":1080,"bandwidth":2000000,
+                   "baseUrl":"https://cdn/v_avc.m4s","backupUrl":["https://cdn2/v_avc.m4s"],"size":1000},
+                  {"id":80,"codecid":12,"codecs":"hev1.1.6.L150","width":1920,"height":1080,"bandwidth":1500000,
+                   "base_url":"https://cdn/v_hevc.m4s","size":900},
+                  {"id":64,"codecid":7,"codecs":"avc1.640028","width":1280,"height":720,"bandwidth":800000,
+                   "baseUrl":"https://cdn/v_720.m4s","size":500}
+                ],
+                "audio":[
+                  {"id":30280,"codecs":"mp4a.40.2","bandwidth":192000,"baseUrl":"https://cdn/a_192.m4s","size":200},
+                  {"id":30216,"codecs":"mp4a.40.2","bandwidth":64000,"baseUrl":"https://cdn/a_64.m4s","size":80}
+                ],
+                "flac":{"audio":{"id":30251,"codecs":"flac","bandwidth":900000,"baseUrl":"https://cdn/a_hi.flac","size":900}}
+            }}"""
+        )
+        val alt720 = JSONObject("""{"quality":64,"durl":[{"url":"https://cdn/v_720.mp4","size":500}]}""")
+        val medias = Bili.chooseMedias(data, alt720)
+        val video = medias.first { it.kind == MediaKind.VIDEO }
+        assertEquals("https://cdn/v_avc.m4s", video.url)
+        assertEquals("https://cdn2/v_avc.m4s", video.variants[1])
+        assertEquals("https://cdn/a_192.m4s", video.audioUrl)
+        assertEquals("https://cdn/a_192.m4s", video.audioVariants[0])
+        assertEquals(1920, video.width)
+        assertTrue(video.label.contains("1080P") && video.label.contains("AVC") && video.label.contains("合成"))
+        val hi = medias.first { it.kind == MediaKind.MUSIC }
+        assertEquals("https://cdn/a_hi.flac", hi.url)
+        assertTrue(hi.label.contains("Hi-Res"))
+
+        // 合并 mp4 同为 1080P 时优先单文件（无需合成）
+        val alt1080 = JSONObject("""{"quality":80,"durl":[{"url":"https://cdn/v_1080.mp4","size":1200}]}""")
+        val m2 = Bili.chooseMedias(data, alt1080)
+        val v2 = m2.first { it.kind == MediaKind.VIDEO }
+        assertEquals("https://cdn/v_1080.mp4", v2.url)
+        assertTrue(v2.audioUrl.isEmpty())
+        assertTrue(v2.label.contains("MP4"))
+
+        // 多段 durl 不能直接当单文件下载，应回退到 DASH 自动合成
+        val altMulti = JSONObject("""{"quality":80,"durl":[{"url":"https://cdn/p1.mp4","size":600},{"url":"https://cdn/p2.mp4","size":600}]}""")
+        val m3 = Bili.chooseMedias(data, altMulti)
+        assertEquals("https://cdn/v_avc.m4s", m3.first { it.kind == MediaKind.VIDEO }.url)
+    }
+
+    @Test
+    fun biliSubtitleSrtAndDanmaku() {
+        val sub = JSONObject(
+            """{"body":[
+                {"from":1.2,"to":3.45,"content":"你好，世界"},
+                {"from":65.5,"to":70,"content":"第二句"},
+                {"from":70,"content":""}
+            ]}"""
+        )
+        val srt = Bili.subtitleToSrt(sub)
+        assertEquals(
+            "1\n00:00:01,200 --> 00:00:03,450\n你好，世界\n\n2\n00:01:05,500 --> 00:01:10,000\n第二句",
+            srt,
+        )
+        val xml = """<?xml version="1.0"?><i><chatserver>chat.bilibili.com</chatserver><d p="1,2,3,4,5,0,abc,1">弹幕A</d><d p="2,2,3,4,5,0,def,2">弹幕B</d></i>"""
+        val item = Bili.buildDanmakuItem(123L, xml)
+        assertNotNull(item)
+        item!!
+        assertEquals(MediaKind.DANMAKU, item.kind)
+        assertTrue(item.label.contains("2 条"))
+        assertEquals(xml, item.inlineText)
+        assertTrue(item.url.contains("oid=123"))
+        assertNull(Bili.buildDanmakuItem(1L, "<i></i>"))
+        assertEquals("1.3.0", Update.parseRelease("""{"tag_name":"v1.3.0","assets":[],"html_url":"u"}""")!!.version)
+    }
+
+    @Test
     fun updateVersionCompare() {
         assertTrue(Update.isNewer("v1.2.0", "1.1.0"))
         assertTrue(Update.isNewer("1.10.0", "1.9.9"))
