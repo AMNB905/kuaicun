@@ -1,0 +1,57 @@
+# 快存 · Android 客户端
+
+把 `C:\快存\原版脚本\` 下的抖音 / B 站无水印解析 Python 脚本移植成原生 Android App（Kotlin + Compose，包名 `com.am.kuaicun`，应用名「快存」）。仓库里也保留了原版 Python 脚本：`python/`。
+
+- GitHub 仓库：https://github.com/AMNB905/kuaicun
+- Releases（安装包）：https://github.com/AMNB905/kuaicun/releases
+- 应用内更新检查：启动时静默请求 GitHub `releases/latest`，有新版本弹窗提示，点「去下载」直接打开最新 APK；右上角 ↻ 可手动检查。
+
+## 功能对照
+
+| 脚本 | App 内实现 |
+|---|---|
+| `douyin_dl.py` 短链 302 → aweme_id、cookie | `core/Douyin.kt` `resolveShort` / `resolveTarget` |
+| iesdouyin 分享页 SSR `window._ROUTER_DATA`、iteminfo / slidesinfo 兜底 | `Douyin.tryHttp` / `parseRouterData` / `postFromRouter` / `postFromAweme` |
+| 图文 `images[].urlList` 排除 `water`；`--img-ext jpeg` 选同签名 jpeg 模板 | `postFromAweme` + `MainViewModel.pickImageUrl` |
+| **动图（实况照片）**：`images[i].video` → `playApi` 原片，带 `duration/width/height/dataSize` | `postFromAweme` / `liveFromBlob` → `MediaKind.LIVE`（index 与对应静图一致，另存 `..._image_XX_live.mp4`，落 `Movies/快存`） |
+| 视频 `playApi` → `play_addr`/`playAddr`，playwm→play；BGM 伪装 video（mp3/ies-music/douyinstatic/ve-2774）统一过滤 | `bestVideoUrls` / `isMusicUrl` / `bestMusicUrl` |
+| 浏览器渲染兜底（Edge `--dump-dom` + React Flight 状态解析） | `web/WebRenderer.kt`（应用内不可见 WebView 取 outerHTML）+ `Douyin.parseFromDom` / `pickImages` / `pickVideos` / `pickStr` |
+| `--deep` 浏览器补全动图/切片视频/音乐/封面 | 解析到抖音图文贴时**自动**用应用内浏览器补齐（`MainViewModel.parse` + `Douyin.deepFill`），失败后才显示「重试自动补全」按钮 |
+| 动图 playApi 的 video_id 不再被误收成切片视频 | `vidOf` + `parseFromDom` 里按 `video_id/file_id` 排除 |
+| `bili_dl.py` BV/av/b23 短链解析 | `core/Bili.kt` `parseInput` / `resolve` |
+| buvid3/4 引导防 412、WBI 签名（mixin 表 + md5 w_rid） | `bootstrapCookie` / `Wbi` |
+| view 元信息、分P、统计 | `fetchMeta` |
+| playurl：DASH(fnval=4048) + 合并流(fnval=1) 双探取高，优先单文件 mp4 | `fetchPlayurl` / `parseStreams` / `pickBest` |
+| 下载带 Referer/UA 校验；0 字节响应判失败 | `download/Saver.kt` `headersFor` / `copyStream` |
+| `meta.json` | 不进文件，直接展示在结果卡片（标题/作者/时间/数据/来源） |
+
+## 与脚本的差异
+
+- 下载落盘改为系统媒体库：图片/封面 → `Pictures/快存`，视频/动图 → `Movies/快存`，原声 → `Music/快存`（Android 10+ 走 MediaStore 无需权限；9 及以下写公共目录并申请存储权限）。
+- 未实现 SESSDATA 登录态：未登录自动拿合并流最高 720P（与脚本默认行为一致）；仅 DASH 分离流时只能保存视频轨并会在标签上标注。
+- 抖音图文贴/动图贴的 SSR 只有静图（可能带 BGM），动图与切片视频只在 www.douyin.com 浏览器渲染状态里 → App 解析完会**自动**用应用内 WebView 补抓动图、切片视频、原声、封面（对应脚本 auto + `--deep`），全部素材默认全选。
+- 1.1.0 起提供媒体预览：解析结果列表每项都有缩略图（动图/视频/原声带角标），点开即可看大图（捏合放大）/ 播放动图与视频 / 试听原声；封面同为大图预览。
+- 预览图与下载统一带 UA + Referer（`KuaicunApp` 自定义 Coil ImageLoader）。
+- 支持从抖音/B 站分享面板「分享 → 快存」直接带入文案并自动解析。
+
+## 工程与构建
+
+- 源码：`C:\快存\Android\source\Kuaicun`（复用 Nova 同款工具链：`C:\toolchain` / `C:\Android\Sdk` / JDK17 / Gradle 8.13 / AGP 8.10.1 / Kotlin 2.2.21 / Compose BOM 2025.04.00）
+- 中文路径：AGP/单测在 Windows 上不接受非 ASCII 工程路径，`build_release.ps1` 会自动建 ASCII 目录联接 `C:\build\Kuaicun → 源码目录` 再交给 Gradle（真实文件仍全部在 `C:\快存`），`gradle.properties` 同时带 `android.overridePathCheck=true`。
+- 单测：`gradle -p C:\build\Kuaicun :app:testDebugUnitTest`（离线 10 例）；加 `-Plive=1` 跑真实网络 6 例（抖音图文/动图 SSR/短链、B 站 BV+短链、4 个直链下载探测）。
+- 出包：`powershell -NoProfile -File C:\快存\Android\source\Kuaicun\build_release.ps1`
+  - 签名成品 → `C:\快存\Android\release\Kuaicun-<version>.apk`（与 Nova 同一把证书签名，SHA-256 `33a8be…df9c`）
+  - 中间产物 → `C:\快存\Android\intermediate\`：`aligned\`（zipalign 后未签名）、`unsigned\`（Gradle 原始产物）、`test-reports\`（单测 HTML/XML 报告）；Gradle 自身中间文件在 `app\build\`
+- 发版：把 `Kuaicun-<version>.apk` 传到 GitHub Release（tag `v<version>`），App 内检查更新读取的即该 Release。
+
+## 目录
+
+```
+app/src/main/java/com/am/kuaicun/
+  KuaicunApp.kt      Application（Coil 图片加载带 UA/Referer）
+  core/       Models.kt Http.kt Util.kt Douyin.kt Bili.kt Kuaicun.kt Update.kt   # 纯 Kotlin，JVM 可单测
+  download/   Saver.kt                                                           # 下载 + MediaStore 落盘
+  web/        WebRenderer.kt                                                     # 应用内 WebView 渲染兜底
+  ui/         MainActivity / MainViewModel / HomeScreen / Theme
+python/       原版 Python 脚本（douyin_dl.py / bili_dl.py / README.md）
+```
