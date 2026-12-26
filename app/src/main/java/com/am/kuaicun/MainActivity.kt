@@ -24,6 +24,12 @@ class MainActivity : ComponentActivity() {
         window.decorView.post { handleShare(intent) }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 从「允许安装未知应用」授权页返回后，自动继续安装已下载的新版本
+        vm.onResume()
+    }
+
     override fun onDestroy() {
         vm.attachActivity(null)
         super.onDestroy()

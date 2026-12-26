@@ -1,7 +1,6 @@
 package com.am.kuaicun.ui
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
@@ -211,8 +210,8 @@ fun HomeScreen(vm: MainViewModel) {
         }
     }
 
-    // 发现新版本：GitHub Release 更新弹窗
-    state.update?.let { info -> UpdateDialog(info, vm) }
+    // 发现新版本：GitHub Release 更新弹窗（应用内下载 + 校验 + 调起系统安装）
+    state.update?.let { info -> UpdateDialog(info, state, vm) }
 
     // 设置：哔哩哔哩登录 Cookie
     if (showSettings) {
@@ -292,33 +291,86 @@ private fun TextPreviewDialog(m: MediaItem, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun UpdateDialog(info: UpdateInfo, vm: MainViewModel) {
-    val context = LocalContext.current
+private fun UpdateDialog(info: UpdateInfo, state: UiState, vm: MainViewModel) {
+    val busy = state.updateDownloading
     AlertDialog(
-        onDismissRequest = { vm.dismissUpdate() },
+        onDismissRequest = { if (!busy) vm.dismissUpdate() },
         title = { Text("发现新版本 ${info.version}") },
         text = {
-            Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+            Column(
+                Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     info.notes.ifBlank { "快存 ${info.version} 已发布，建议更新体验。" },
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                if (busy) {
+                    Spacer(Modifier.height(4.dp))
+                    val p = state.updateProgress
+                    if (p >= 0f) {
+                        LinearProgressIndicator(
+                            progress = { p },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        )
+                        Text(
+                            "正在下载安装包… ${(p * 100).toInt().coerceIn(0, 100)}%",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                        )
+                        Text("正在下载安装包…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                if (state.updateApkPath != null && !busy) {
+                    Text(
+                        "安装包已下载并通过校验，点「立即安装」完成更新。首次安装会跳到系统设置，请允许快存安装未知应用，返回后自动继续。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                state.updateError?.let { err ->
+                    Text(
+                        "下载失败：$err",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text(
+                        "可点「重试下载」，或点「浏览器下载」手动下载安装。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!info.hasApk) {
+                    Text(
+                        "该版本未提供内置安装包，可点「浏览器下载」打开发布页。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val url = info.apkUrl.ifBlank { info.pageUrl }
-                try {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                } catch (e: Exception) {
-                    vm.showMessage("无法打开浏览器，请手动访问 ${info.pageUrl}")
-                }
-                vm.dismissUpdate()
-            }) { Text("去下载") }
+            when {
+                state.updateApkPath != null && !busy ->
+                    Button(onClick = { vm.installUpdate() }) { Text("立即安装") }
+
+                busy ->
+                    Button(onClick = {}, enabled = false) { Text("下载中…") }
+
+                else ->
+                    Button(onClick = { vm.downloadUpdate() }) {
+                        Text(if (state.updateError != null) "重试下载" else "下载并安装")
+                    }
+            }
         },
         dismissButton = {
-            TextButton(onClick = { vm.dismissUpdate() }) { Text("稍后") }
+            Row {
+                TextButton(onClick = { vm.openUpdatePage() }, enabled = !busy) { Text("浏览器下载") }
+                TextButton(onClick = { vm.dismissUpdate() }, enabled = !busy) { Text("稍后") }
+            }
         },
     )
 }

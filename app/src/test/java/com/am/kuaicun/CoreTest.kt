@@ -238,15 +238,40 @@ class CoreTest {
     fun updateParseRelease() {
         val json = """{"tag_name":"v1.2.0","name":"快存 1.2.0","body":"1.新增动图适配\n2.新增检查更新",
             "html_url":"https://github.com/AMNB905/kuaicun/releases/tag/v1.2.0",
-            "assets":[{"name":"Kuaicun-1.2.0.apk","browser_download_url":"https://github.com/AMNB905/kuaicun/releases/download/v1.2.0/Kuaicun-1.2.0.apk"}]}"""
+            "assets":[{"name":"Kuaicun-1.2.0.apk","size":1455017,"digest":"sha256:ABCDEF",
+                "url":"https://api.github.com/repos/AMNB905/kuaicun/releases/assets/123",
+                "browser_download_url":"https://github.com/AMNB905/kuaicun/releases/download/v1.2.0/Kuaicun-1.2.0.apk"}]}"""
         val info = Update.parseRelease(json)
         assertNotNull(info)
         assertEquals("1.2.0", info!!.version)
         assertEquals("https://github.com/AMNB905/kuaicun/releases/download/v1.2.0/Kuaicun-1.2.0.apk", info.apkUrl)
         assertTrue(info.notes.contains("动图"))
+        assertTrue(info.hasApk)
+        assertEquals(1455017L, info.apkSize)
+        assertEquals("abcdef", info.apkSha256)
+        assertEquals("https://api.github.com/repos/AMNB905/kuaicun/releases/assets/123", info.apkApiUrl)
+        // 应用内下载优先走 API 资产地址，github.com 直链兜底
+        val urls = Update.apkDownloadUrls(info)
+        assertEquals(2, urls.size)
+        assertEquals("https://api.github.com/repos/AMNB905/kuaicun/releases/assets/123", urls[0])
+        assertEquals(info.apkUrl, urls[1])
+        assertEquals("Kuaicun-1.4.0.apk", Update.apkFileName("v1.4.0"))
         // 没有 apk 资源时回退到 release 页面
         val info2 = Update.parseRelease("""{"tag_name":"1.3.0","body":"","html_url":"https://github.com/AMNB905/kuaicun/releases/tag/1.3.0","assets":[]}""")
         assertEquals("https://github.com/AMNB905/kuaicun/releases/tag/1.3.0", info2!!.apkUrl)
+        assertFalse(info2.hasApk)
+        assertTrue(Update.apkDownloadUrls(info2).isEmpty())
         assertNull(Update.parseRelease("not json"))
+        // 安装包 SHA-256 校验（"abc" 的标准向量）
+        val tmp = java.io.File.createTempFile("kc-sha", ".bin")
+        try {
+            tmp.writeText("abc")
+            assertEquals(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                Update.sha256Hex(tmp),
+            )
+        } finally {
+            tmp.delete()
+        }
     }
 }

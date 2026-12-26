@@ -5,6 +5,7 @@ import com.am.kuaicun.core.Http
 import com.am.kuaicun.core.Kuaicun
 import com.am.kuaicun.core.MediaKind
 import com.am.kuaicun.core.Platform
+import com.am.kuaicun.core.Update
 import com.am.kuaicun.download.Saver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -106,6 +107,63 @@ class LiveParseTest {
         val p = Kuaicun.parse("【女皇捡到了一只。。。-哔哩哔哩】 https://b23.tv/yNuYi7s")
         println("BILI(short) id=${p.id} title=${p.title} medias=${p.medias.map { it.kind to it.label }}")
         assertEquals("BV1ziSWz6EbG", p.id)
+    }
+
+    @Test
+    fun updateCheckAndInAppDownload() {
+        needLive()
+        val info = Update.checkLatest()
+        assertTrue("检查更新失败", info != null)
+        info!!
+        println("UPDATE latest=${info.version} apk=${info.apkUrl} api=${info.apkApiUrl} size=${info.apkSize} sha=${info.apkSha256}")
+        assertTrue("最新 Release 应带 APK 资产", info.hasApk)
+        assertTrue("应解析资产大小", info.apkSize > 0)
+        assertEquals("应解析 sha256 digest", 64, info.apkSha256.length)
+        assertTrue("应解析 API 资产地址", info.apkApiUrl.startsWith("https://api.github.com/"))
+
+        // 模拟应用内下载：按候选地址依次尝试，落到临时文件后校验大小与 SHA-256
+        val tmp = java.io.File.createTempFile("kc-update-", ".apk")
+        try {
+            var ok = false
+            var lastErr: Exception? = null
+            for (url in Update.apkDownloadUrls(info)) {
+                try {
+                    val conn = Http.open(
+                        url,
+                        headers = mapOf("User-Agent" to "Kuaicun-Update", "Accept" to "application/octet-stream"),
+                        timeoutMs = 30000,
+                    )
+                    try {
+                        val total = conn.contentLengthLong
+                        var got = 0L
+                        conn.inputStream.use { input ->
+                            tmp.outputStream().use { out ->
+                                val buf = ByteArray(1 shl 15)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    got += n
+                                }
+                            }
+                        }
+                        println("UPDATE download ok url=$url got=$got total=$total")
+                        assertEquals(info.apkSize, got)
+                        assertEquals(info.apkSha256, Update.sha256Hex(tmp))
+                        ok = true
+                        break
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (e: Exception) {
+                    lastErr = e
+                    println("UPDATE download failed url=$url err=${e.message}")
+                }
+            }
+            assertTrue("应用内下载所有候选地址都失败: ${lastErr?.message}", ok)
+        } finally {
+            tmp.delete()
+        }
     }
 
     private fun probe(name: String, url: String, headers: Map<String, String>, rangeEnd: Int = 4096) {

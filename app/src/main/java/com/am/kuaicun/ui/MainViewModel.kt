@@ -3,9 +3,15 @@ package com.am.kuaicun.ui
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.am.kuaicun.core.Douyin
+import com.am.kuaicun.core.Http
 import com.am.kuaicun.core.Kuaicun
 import com.am.kuaicun.core.MediaItem
 import com.am.kuaicun.core.MediaKind
@@ -16,6 +22,9 @@ import com.am.kuaicun.core.UpdateInfo
 import com.am.kuaicun.core.saneName
 import com.am.kuaicun.download.Saver
 import com.am.kuaicun.web.WebRenderer
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +62,10 @@ data class UiState(
     val message: String? = null,
     val checkingUpdate: Boolean = false,
     val update: UpdateInfo? = null,
+    val updateDownloading: Boolean = false,
+    val updateProgress: Float = -1f,
+    val updateApkPath: String? = null,
+    val updateError: String? = null,
     val biliCookie: String = "",
 ) {
     val selectedItems: List<MediaItem>
@@ -64,6 +77,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<UiState> = _state.asStateFlow()
     private val renderer = WebRenderer()
     private val prefs = app.getSharedPreferences("kuaicun", Context.MODE_PRIVATE)
+    private var pendingInstallPath: String? = null
 
     init {
         val savedCookie = prefs.getString("bili_cookie", "") ?: ""
@@ -116,7 +130,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             if (info != null && Update.isNewer(info.version, version)) {
-                _state.update { it.copy(checkingUpdate = false, update = info) }
+                // 之前已经下载过同一版本安装包（例如点过「稍后」），直接复用免重复下载
+                val cached = updateDir().resolve(Update.apkFileName(info.version))
+                val cachedPath = if (cached.isFile && cached.length() > 0) cached.absolutePath else null
+                _state.update {
+                    it.copy(
+                        checkingUpdate = false, update = info,
+                        updateDownloading = false, updateProgress = -1f,
+                        updateApkPath = cachedPath, updateError = null,
+                    )
+                }
             } else {
                 _state.update { it.copy(checkingUpdate = false) }
                 if (!silent) {
@@ -128,7 +151,200 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun dismissUpdate() = _state.update { it.copy(update = null) }
+    private fun updateDir(): File = File(getApplication<Application>().cacheDir, "updates")
+
+    /** 关闭更新弹窗（下载中不允许关闭；已下载的缓存包保留，下次检查更新可复用） */
+    fun dismissUpdate() {
+        if (_state.value.updateDownloading) return
+        _state.update {
+            it.copy(update = null, updateProgress = -1f, updateError = null, updateApkPath = null)
+        }
+    }
+
+    /** 应用内下载最新安装包（带进度与 SHA-256/大小校验），下载完成后点「立即安装」 */
+    fun downloadUpdate() {
+        val cur = _state.value
+        val info = cur.update ?: return
+        if (cur.updateDownloading) return
+        if (!info.hasApk) {
+            openUpdatePage()
+            _state.update { it.copy(message = "该版本未提供内置安装包，已打开浏览器下载页") }
+            return
+        }
+        _state.update {
+            it.copy(updateDownloading = true, updateProgress = 0f, updateApkPath = null, updateError = null)
+        }
+        viewModelScope.launch {
+            val dir = updateDir()
+            val target = File(dir, Update.apkFileName(info.version))
+            val part = File(dir, target.name + ".part")
+            try {
+                withContext(Dispatchers.IO) {
+                    dir.mkdirs()
+                    // 清理旧缓存（包括上次未完成的 .part），避免占用空间或复用坏包
+                    dir.listFiles()?.forEach { it.delete() }
+
+                    val urls = Update.apkDownloadUrls(info)
+                    if (urls.isEmpty()) throw IOException("该版本没有可下载的安装包")
+                    var lastErr: Exception? = null
+                    for (url in urls) {
+                        val conn = try {
+                            part.delete()
+                            _state.update { it.copy(updateProgress = 0f) }
+                            Http.open(
+                                url,
+                                headers = mapOf(
+                                    "User-Agent" to "Kuaicun-Update",
+                                    "Accept" to "application/octet-stream",
+                                ),
+                                timeoutMs = 30000,
+                            )
+                        } catch (e: Exception) {
+                            lastErr = e
+                            continue
+                        }
+                        try {
+                            val total = conn.contentLengthLong
+                            var got = 0L
+                            var lastTick = 0L
+                            conn.inputStream.use { input ->
+                                part.outputStream().use { out ->
+                                    val buf = ByteArray(1 shl 15)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        out.write(buf, 0, n)
+                                        got += n
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastTick > 120 || (total > 0 && got >= total)) {
+                                            lastTick = now
+                                            val p = if (total > 0) (got.toFloat() / total).coerceIn(0f, 1f) else -1f
+                                            _state.update { it.copy(updateProgress = p) }
+                                        }
+                                    }
+                                }
+                            }
+                            if (got <= 0L) throw IOException("下载内容为空")
+                            if (total > 0 && got != total) throw IOException("下载不完整（$got/$total）")
+                            if (info.apkSize > 0 && got != info.apkSize) {
+                                throw IOException("安装包大小不符（$got/${info.apkSize}）")
+                            }
+                            if (info.apkSha256.isNotEmpty()) {
+                                val actual = Update.sha256Hex(part)
+                                if (!actual.equals(info.apkSha256, ignoreCase = true)) {
+                                    throw IOException("安装包校验失败，请重试")
+                                }
+                            }
+                            if (target.exists()) target.delete()
+                            if (!part.renameTo(target)) {
+                                part.copyTo(target, overwrite = true)
+                                part.delete()
+                            }
+                            lastErr = null
+                            break
+                        } catch (e: CancellationException) {
+                            part.delete()
+                            throw e
+                        } catch (e: Exception) {
+                            part.delete()
+                            lastErr = e
+                        } finally {
+                            try {
+                                conn.disconnect()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    if (!target.isFile) throw lastErr ?: IOException("下载失败")
+                }
+                _state.update {
+                    it.copy(
+                        updateDownloading = false, updateProgress = 1f,
+                        updateApkPath = target.absolutePath, updateError = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                part.delete()
+                throw e
+            } catch (e: Exception) {
+                part.delete()
+                _state.update {
+                    it.copy(
+                        updateDownloading = false, updateProgress = -1f,
+                        updateError = e.message ?: "下载失败",
+                    )
+                }
+            }
+        }
+    }
+
+    /** 调起系统安装器安装已下载的新版本 APK；未授权「安装未知应用」时先跳到系统授权页 */
+    fun installUpdate() {
+        val path = _state.value.updateApkPath ?: return
+        val ctx = getApplication<Application>()
+        val file = File(path)
+        if (!file.isFile) {
+            _state.update { it.copy(updateApkPath = null, updateError = "安装包已不存在，请重新下载") }
+            return
+        }
+        if (!ctx.packageManager.canRequestPackageInstalls()) {
+            pendingInstallPath = path
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${ctx.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                _state.update { it.copy(message = "请开启「允许来自此来源的应用」，返回后自动安装") }
+            } catch (e: Exception) {
+                pendingInstallPath = null
+                _state.update { it.copy(updateError = "无法打开安装权限页面，请到系统设置中允许安装未知应用") }
+            }
+            return
+        }
+        launchInstaller(ctx, file)
+    }
+
+    /** 从系统授权页返回时由 Activity.onResume 调用：若已授权则自动继续安装 */
+    fun onResume() {
+        val path = pendingInstallPath ?: return
+        val ctx = getApplication<Application>()
+        if (!ctx.packageManager.canRequestPackageInstalls()) return
+        pendingInstallPath = null
+        val file = File(path)
+        if (file.isFile) {
+            launchInstaller(ctx, file)
+        } else {
+            _state.update { it.copy(updateApkPath = null, updateError = "安装包已不存在，请重新下载") }
+        }
+    }
+
+    private fun launchInstaller(ctx: Context, file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+            _state.update { it.copy(message = "请在系统安装界面确认安装") }
+        } catch (e: Exception) {
+            _state.update { it.copy(updateError = "无法调起系统安装器：${e.message}") }
+        }
+    }
+
+    /** 浏览器打开发布页（应用内下载失败或没有 APK 资源时的兜底） */
+    fun openUpdatePage() {
+        val info = _state.value.update ?: return
+        val ctx = getApplication<Application>()
+        try {
+            val url = info.pageUrl.ifBlank { info.apkUrl }
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+        } catch (e: Exception) {
+            _state.update { it.copy(message = "无法打开浏览器，请手动访问 ${info.pageUrl}") }
+        }
+    }
 
     fun parse() {
         val cur = _state.value
